@@ -38,7 +38,7 @@ def optimal_lineup_scores(
 ) -> np.ndarray:
     """Per-scenario optimal-XI score. Returns array [n_gws, n_sims]."""
     by_pos: dict[str, list[int]] = {"GK": [], "DEF": [], "MID": [], "FWD": []}
-    for c in roster_codes:
+    for c in dict.fromkeys(roster_codes):  # dedupe: a player fields at most once
         if c in pool and c in cube.player_index:
             by_pos[pool[c].position].append(cube.player_index[c])
 
@@ -56,9 +56,11 @@ def optimal_lineup_scores(
                 prefix[pos] = np.concatenate([np.zeros((S, 1)), csum], axis=1)
             else:
                 prefix[pos] = np.zeros((S, 1))
-        best = np.zeros(S)
+        # partial rosters fill missing slots with zero (clamped prefix); a
+        # full roster MUST field a legal XI even when every total is negative
+        # (no zero-XI floor — BLUEPRINT 36 requires 11 starters)
+        best = np.full(S, -np.inf)
         for gk, d, m, f in _FORMATIONS:
-            # partial rosters fill missing slots with zero (clamped prefix)
             total = (
                 prefix["GK"][:, min(gk, prefix["GK"].shape[1] - 1)]
                 + prefix["DEF"][:, min(d, prefix["DEF"].shape[1] - 1)]
@@ -103,8 +105,9 @@ def roster_value(
     state_version: int = 0,
     compute_drop_costs: bool = False,
 ) -> RosterValueResult:
-    key = (cube.ref.scenario_run_id, tuple(sorted(roster_codes)), horizon,
-           gamma, mode, state_version, compute_drop_costs)
+    fa_set = frozenset(free_agents)
+    key = (cube.ref.scenario_run_id, tuple(sorted(roster_codes)), fa_set,
+           horizon, gamma, mode, state_version, compute_drop_costs)
     if key in _value_cache:
         return _value_cache[key]
 
@@ -113,7 +116,7 @@ def roster_value(
     weights = np.array([gamma ** h for h in range(G)])
     per_sim_total = (scores * weights[:, None]).sum(axis=0)      # [S]
 
-    repl = replacement_levels(cube, free_agents, pool, G)
+    repl = replacement_levels(cube, fa_set, pool, G)
     terminal = 0.0
     for c in roster_codes:
         if c in pool and c in cube.player_index:
@@ -128,7 +131,7 @@ def roster_value(
     if compute_drop_costs:
         base_ev = float(total.mean())
         fa_by_pos: dict[str, list[tuple[float, int]]] = {}
-        for c in free_agents:
+        for c in fa_set:
             if c in pool and c in cube.player_index:
                 fa_by_pos.setdefault(pool[c].position, []).append(
                     (cube.mean_points(c, G), c))

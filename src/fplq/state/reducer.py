@@ -51,14 +51,20 @@ def reduce_events(
         raise StateError("draft seats must be unique")
 
     ownership: dict[int, str] = {}
-    picks: list[tuple[int, str, int]] = []  # (pick_no, manager_id, player_code)
-    seen_ids: set[str] = set()
+    picks: list[tuple[int, str, int]] = []  # revertible picks since last correction
+    pick_cursor = 0                          # authoritative draft-clock position
+    seen: dict[str, str] = {}                # event_id -> payload fingerprint
     version = 1
 
     for ev in events[1:]:
-        if ev.event_id in seen_ids:
-            continue  # idempotent duplicate
-        seen_ids.add(ev.event_id)
+        fingerprint = repr(sorted(dict(ev.payload).items()))
+        if ev.event_id in seen:
+            if seen[ev.event_id] != fingerprint:
+                raise StateError(
+                    f"event_id {ev.event_id} redelivered with a DIFFERENT "
+                    "payload; refusing silent data loss")
+            continue  # idempotent identical duplicate
+        seen[ev.event_id] = fingerprint
 
         if ev.event_type == "DRAFT_PICKED":
             code = int(ev.payload["player_code"])
@@ -82,7 +88,7 @@ def reduce_events(
                     f"manager {mid} already has {pos_count} {pos}; "
                     f"limit {ROSTER_COMPOSITION[pos]}"
                 )
-            pick_no = len(picks) + 1
+            pick_no = pick_cursor + 1
             expected_seat = seat_for_pick(pick_no, n_managers)
             if strict and seat_of[mid] != expected_seat:
                 raise StateError(
@@ -92,42 +98,62 @@ def reduce_events(
             ownership[code] = mid
             rosters[mid].append(code)
             picks.append((pick_no, mid, code))
+            pick_cursor += 1
             version += 1
 
         elif ev.event_type == "DRAFT_PICK_REVERTED":
             if not picks:
-                raise StateError("no pick to revert")
+                raise StateError(
+                    "no revertible pick (nothing picked, or the pick history "
+                    "was replaced by a manual correction/roster sync)")
             _, mid, code = picks.pop()
             rosters[mid].remove(code)
             del ownership[code]
+            pick_cursor -= 1
             version += 1
 
         elif ev.event_type in ("MANUAL_CORRECTION", "ROSTER_SYNCED"):
             # full ownership replacement: payload["rosters"] = {manager_id: [codes]}
             new_rosters = {str(k): [int(c) for c in v]
                            for k, v in dict(ev.payload["rosters"]).items()}
-            ownership = {}
+            new_ownership: dict[int, str] = {}
             for mid, codes in new_rosters.items():
                 if mid not in rosters:
                     raise StateError(f"unknown manager {mid}")
+                if len(codes) > ROSTER_SIZE:
+                    raise StateError(
+                        f"correction gives {mid} {len(codes)} players "
+                        f"(limit {ROSTER_SIZE})")
+                pos_counts: dict[str, int] = {}
                 for c in codes:
-                    if c in ownership:
+                    if c not in player_pool:
+                        raise StateError(
+                            f"correction references unknown player_code {c}")
+                    if c in new_ownership:
                         raise StateError(f"player {c} owned twice in correction")
-                    ownership[c] = mid
+                    new_ownership[c] = mid
+                    p = player_pool[c].position
+                    pos_counts[p] = pos_counts.get(p, 0) + 1
+                    if pos_counts[p] > ROSTER_COMPOSITION[p]:
+                        raise StateError(
+                            f"correction gives {mid} {pos_counts[p]} {p} "
+                            f"(limit {ROSTER_COMPOSITION[p]})")
+            ownership = new_ownership
             rosters = {mid: list(new_rosters.get(mid, [])) for mid in rosters}
-            picks = picks[: sum(len(r) for r in rosters.values())]
-            # rebuild picks count only; ordering history is lost on correction
-            picks = [(i + 1, "?", 0) for i in range(sum(len(r) for r in rosters.values()))]
+            # ordering history is lost: nothing recorded before the correction
+            # can be reverted, but the draft clock (pick_cursor) is unchanged.
+            picks = []
             version += 1
 
         else:
             # unknown event types are ignored (forward compatibility) but versioned
             version += 1
 
-    n_picked = sum(len(r) for r in rosters.values())
-    current_pick = n_picked + 1
+    # draft clock is the pick cursor, NOT roster sizes: a shrinking manual
+    # correction must not rewind the on-the-clock seat
+    current_pick = pick_cursor + 1
     total_picks = n_managers * N_ROUNDS
-    completed = n_picked >= total_picks
+    completed = pick_cursor >= total_picks
     if completed:
         current_manager_id = manager_by_seat[seat_for_pick(total_picks, n_managers)]
         current_round = N_ROUNDS
@@ -157,7 +183,7 @@ def reduce_events(
     )
     return DraftState(
         league_state=league,
-        draft_started=n_picked > 0,
+        draft_started=pick_cursor > 0 or bool(ownership),
         draft_completed=completed,
         current_pick=min(current_pick, total_picks),
         current_round=current_round,

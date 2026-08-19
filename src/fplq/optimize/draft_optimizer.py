@@ -54,15 +54,16 @@ class FastValuer:
         means): best legal formation of top scorers per position."""
         from fplq.domain.formations import legal_formations
         by_pos: dict[str, list[float]] = {"GK": [], "DEF": [], "MID": [], "FWD": []}
-        for c in roster_codes:
+        for c in dict.fromkeys(roster_codes):  # dedupe: field each player once
             p = self.pool.get(c)
             if p is not None:
                 by_pos[p.position].append(self.mean_per_gw.get(c, 0.0))
         for v in by_pos.values():
             v.sort(reverse=True)
-        # partial rosters are valued by filling missing XI slots with zeros,
-        # so every early-draft pick has a real marginal value
-        best = 0.0
+        # partial rosters are valued by filling missing XI slots with zeros
+        # (list slicing clamps); no zero floor — a full roster must field a
+        # legal XI even when its value is negative
+        best = -float("inf")
         for gk, d, m, f in legal_formations():
             total = (sum(by_pos["GK"][:gk]) + sum(by_pos["DEF"][:d])
                      + sum(by_pos["MID"][:m]) + sum(by_pos["FWD"][:f]))
@@ -189,26 +190,32 @@ def recommend_draft_pick(
         taken_before_next: set[int] = set()
         taken_before_second: set[int] = set()
         if next_own is not None:
-            # simulate a generic pick for us (best greedy) then opponents
+            # simulate a generic pick for us (best greedy) then opponents;
+            # OUR OWN simulated picks must NOT count as "gone" — survival is
+            # an opponent-demand quantity (we could always have taken the
+            # candidate ourselves)
             sim_avail = set(avail0)
             sim_rosters = {k: list(v) for k, v in rosters0.items()}
+            our_sim_picks: set[int] = set()
             our_generic = _best_greedy_pick(sim_avail, sim_rosters[ds.our_manager_id], pool, fast)
             if our_generic is not None:
                 sim_avail.discard(our_generic)
                 sim_rosters[ds.our_manager_id].append(our_generic)
+                our_sim_picks.add(our_generic)
             _simulate_to_pick(rng, sim_avail, sim_rosters, manager_by_seat,
                               ds.current_pick + 1, next_own, pool, demand_rank,
                               opp_cfg, total_picks)
-            taken_before_next = avail0 - sim_avail
+            taken_before_next = (avail0 - sim_avail) - our_sim_picks
             if second_own is not None:
                 follow = _best_greedy_pick(sim_avail, sim_rosters[ds.our_manager_id], pool, fast)
                 if follow is not None:
                     sim_avail.discard(follow)
                     sim_rosters[ds.our_manager_id].append(follow)
+                    our_sim_picks.add(follow)
                 _simulate_to_pick(rng, sim_avail, sim_rosters, manager_by_seat,
                                   next_own + 1, second_own, pool, demand_rank,
                                   opp_cfg, total_picks)
-                taken_before_second = avail0 - sim_avail
+                taken_before_second = (avail0 - sim_avail) - our_sim_picks
 
         for c in candidates:
             if c not in taken_before_next:
@@ -251,17 +258,20 @@ def recommend_draft_pick(
     evaluations = []
     for c in order:
         vals = np.array(rollout_values[c])
-        p_avail = survive_next[c] / n_roll
+        # a survival probability for a pick that does not exist is undefined,
+        # not a confident 1.0 — report NaN
+        p_avail = survive_next[c] / n_roll if next_own is not None else float("nan")
+        p_avail_two = (survive_second[c] / n_roll if second_own is not None
+                       else float("nan"))
         evaluations.append(DraftCandidateEvaluation(
             player_code=c,
             current_roster_delta=float(
-                exact_now.get(c, base_fast + 0.0) - (base_exact if c in exact_now
-                                                     else base_fast)
-            ) if c in exact_now else float(fast.value(our_roster + [c]) - base_fast),
+                exact_now[c] - base_exact if c in exact_now
+                else fast.value(our_roster + [c]) - base_fast),
             expected_future_roster_value=float(vals.mean()),
             p_available_next_pick=p_avail,
             p_gone_next_pick=1.0 - p_avail,
-            p_available_two_own_picks_later=survive_second[c] / n_roll,
+            p_available_two_own_picks_later=p_avail_two,
             p10=float(np.quantile(vals, 0.10)),
             p50=float(np.quantile(vals, 0.50)),
             p90=float(np.quantile(vals, 0.90)),

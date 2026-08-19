@@ -115,8 +115,14 @@ class DraftService:
         return state
 
     def _append_replay(self, event: LeagueEvent) -> DraftState:
+        # replay applies the SAME invariants as the live path, minus the
+        # journal write (the events are already on disk)
         self.events.append(event)
-        self._state = reduce_events(self.pool, self.events)
+        state = reduce_events(self.pool, self.events)
+        errors = validate_league_state(state.league_state, self.pool)
+        if errors:
+            raise StateError("; ".join(errors))
+        self._state = state
         self._recommendation = None
         return self._state
 

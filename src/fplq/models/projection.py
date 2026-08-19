@@ -94,9 +94,28 @@ def persist_projection_run(frame: pd.DataFrame, mode: str,
                            gameweeks: tuple[int, ...],
                            out_dir: Path | None = None,
                            model_bundle_id: str = "none") -> ProjectionRun:
+    """Content-addressed persistence: identical inputs reuse the existing run
+    instead of writing a new artifact on every call (stable lineage ids, no
+    unbounded disk growth from repeated context builds)."""
+    import hashlib
+
+    import numpy as np
+
     d = Path(out_dir) if out_dir else ARTIFACTS_DIR.parent / "data" / "predictions"
     d.mkdir(parents=True, exist_ok=True)
-    run_id = f"proj-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}"
+    num_cols = [c for c in ("player_code", "gameweek", "proj_mean", "p_play",
+                            "expected_minutes", "resid_sigma") if c in frame.columns]
+    content = frame.sort_values(["gameweek", "player_code"])[num_cols].to_numpy(
+        dtype=np.float64)
+    digest = hashlib.sha256(
+        content.tobytes() + f"|{mode}|{sorted(gameweeks)}|{model_bundle_id}".encode()
+    ).hexdigest()[:12]
+    run_id = f"proj-{digest}"
+    manifest_path = d / f"{run_id}.manifest.json"
+    if manifest_path.exists():
+        man = json.loads(manifest_path.read_text())
+        man["gameweeks"] = tuple(man["gameweeks"])
+        return ProjectionRun(**man)
     path = d / f"{run_id}.parquet"
     frame.to_parquet(path, index=False)
     run = ProjectionRun(
@@ -105,5 +124,6 @@ def persist_projection_run(frame: pd.DataFrame, mode: str,
         gameweeks=gameweeks, frame_path=str(path),
         model_bundle_id=model_bundle_id,
     )
-    (d / f"{run_id}.manifest.json").write_text(json.dumps(run.__dict__, indent=2, default=str))
+    manifest_path.write_text(json.dumps(
+        {**run.__dict__, "gameweeks": list(gameweeks)}, indent=2, default=str))
     return run

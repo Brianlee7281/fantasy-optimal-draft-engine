@@ -24,18 +24,23 @@ JOURNAL = DATA_DIR / "silver" / "league_journal.jsonl"
 
 
 def _service():
-    from fplq.pipelines.current import build_production_context
+    import fplq.pipelines.current as pipeline
     from fplq.services.draft_service import DraftService
 
-    ctx = build_production_context()
+    ctx = pipeline.build_production_context()
     svc = DraftService(ctx.pool, ctx.cube, ctx.demand_rank,
                        journal_path=JOURNAL,
                        projection_run_id=ctx.projection_run_id,
                        projection_mode=ctx.projection_mode)
-    if JOURNAL.exists():
+    # a 0-byte/whitespace journal is treated as "no league yet", not a crash
+    if JOURNAL.exists() and JOURNAL.read_text().strip():
         svc.load_journal(JOURNAL)
-        svc.journal_path = JOURNAL
     return svc, ctx
+
+
+def _fail(exc: Exception) -> None:
+    typer.echo(f"ERROR: {exc}", err=True)
+    raise typer.Exit(1)
 
 
 @ingest_app.command("current")
@@ -110,8 +115,12 @@ def league_init_cmd(
 
 @league_app.command("draft-pick")
 def league_pick_cmd(player: str = typer.Argument(..., help="player_code or web_name")):
+    from fplq.state.reducer import StateError
     svc, ctx = _service()
-    ds = svc.state
+    try:
+        ds = svc.state
+    except StateError as exc:
+        _fail(exc)
     try:
         code = int(player)
     except ValueError:
@@ -123,7 +132,10 @@ def league_pick_cmd(player: str = typer.Argument(..., help="player_code or web_n
             raise typer.Exit(1)
         code = matches[0]
     mid = ds.current_manager_id
-    ds = svc.record_pick(mid, code)
+    try:
+        ds = svc.record_pick(mid, code)
+    except StateError as exc:
+        _fail(exc)
     p = ctx.pool[code]
     typer.echo(f"pick {ds.current_pick - 1}: {mid} -> {p.web_name} ({p.position} {p.team})")
     typer.echo(f"next on the clock: {ds.current_manager_id} "
@@ -132,21 +144,29 @@ def league_pick_cmd(player: str = typer.Argument(..., help="player_code or web_n
 
 @league_app.command("undo")
 def league_undo_cmd():
+    from fplq.state.reducer import StateError
     svc, _ = _service()
-    ds = svc.undo_last_pick()
+    try:
+        ds = svc.undo_last_pick()
+    except StateError as exc:
+        _fail(exc)
     typer.echo(f"reverted; current pick {ds.current_pick}, "
                f"on the clock {ds.current_manager_id}")
 
 
 @recommend_app.command("draft")
 def recommend_draft_cmd():
+    from fplq.state.reducer import StateError
     svc, ctx = _service()
-    if not svc.is_our_turn():
-        ds = svc.state
-        typer.echo(f"not our turn (pick {ds.current_pick} belongs to "
-                   f"{ds.current_manager_id})")
-        raise typer.Exit(0)
-    rec = svc.recommend()
+    try:
+        if not svc.is_our_turn():
+            ds = svc.state
+            typer.echo(f"not our turn (pick {ds.current_pick} belongs to "
+                       f"{ds.current_manager_id})")
+            raise typer.Exit(0)
+        rec = svc.recommend()
+    except StateError as exc:
+        _fail(exc)
     typer.echo(f"state v{rec.state_version}  cube {rec.scenario_run_id}  "
                f"mode {rec.model_bundle_id}")
     typer.echo(f"{'rk':>2} {'player':<18} {'pos':<4} {'team':<5} "
@@ -164,8 +184,12 @@ def recommend_draft_cmd():
 @recommend_app.command("lineup")
 def recommend_lineup_cmd(manager: str = typer.Option("us", help="manager_id or 'us'")):
     from fplq.optimize.lineup import optimize_lineup
+    from fplq.state.reducer import StateError
     svc, ctx = _service()
-    ds = svc.state
+    try:
+        ds = svc.state
+    except StateError as exc:
+        _fail(exc)
     mid = ds.our_manager_id if manager == "us" else manager
     roster = list(ds.league_state.manager(mid).roster_player_codes)
     if not roster:
@@ -183,8 +207,12 @@ def recommend_lineup_cmd(manager: str = typer.Option("us", help="manager_id or '
 @recommend_app.command("fa")
 def recommend_fa_cmd():
     from fplq.optimize.lineup import recommend_free_agents
+    from fplq.state.reducer import StateError
     svc, ctx = _service()
-    ds = svc.state
+    try:
+        ds = svc.state
+    except StateError as exc:
+        _fail(exc)
     roster = list(ds.league_state.manager(ds.our_manager_id).roster_player_codes)
     swaps = recommend_free_agents(roster, list(ds.available_player_codes),
                                   ctx.cube, ctx.pool,

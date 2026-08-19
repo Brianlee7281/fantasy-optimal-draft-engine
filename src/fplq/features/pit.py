@@ -36,26 +36,66 @@ class TargetRow:
     decision_cutoff: datetime
 
 
+def _utc_ts(dt: datetime) -> pd.Timestamp:
+    """Deterministic cutoff normalization: naive datetimes are read as UTC."""
+    ts = pd.Timestamp(dt)
+    return ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
+
+
+def _provable_utc(col: pd.Series) -> pd.Series:
+    """Parse timestamps keeping only tz-aware values; naive/unparseable/null
+    become NaT (an unprovable availability can never pass a PIT check)."""
+
+    def conv(v: object) -> pd.Timestamp:
+        try:
+            ts = pd.Timestamp(v)
+        except (ValueError, TypeError):
+            return pd.NaT
+        if pd.isna(ts) or ts.tzinfo is None:
+            return pd.NaT
+        return ts.tz_convert("UTC")
+
+    # re-coerce so an all-NaT result carries an aware dtype (comparisons with
+    # an aware cutoff must never TypeError)
+    return pd.to_datetime(col.map(conv), utc=True)
+
+
 def filter_point_in_time(history: pd.DataFrame, cutoff: datetime,
                          target_kickoff: datetime | None = None) -> pd.DataFrame:
-    """Keep only rows usable at `cutoff`. Raises nothing; filtering is the rule.
+    """Keep only rows PROVABLY usable at `cutoff`.
 
-    history requires an `available_at_utc` column; optional `kickoff_time`.
+    history requires an `available_at_utc` column. Rows with naive or null
+    availability are excluded (unprovable). When `target_kickoff` is given
+    the frame MUST carry `kickoff_time`; otherwise the kickoff rule cannot be
+    proven and we refuse to certify the history.
     """
     if "available_at_utc" not in history.columns:
         raise LeakageError("history frame lacks available_at_utc; cannot prove PIT safety")
-    avail = pd.to_datetime(history["available_at_utc"], utc=True)
-    mask = avail < pd.Timestamp(cutoff)
-    if target_kickoff is not None and "kickoff_time" in history.columns:
-        ko = pd.to_datetime(history["kickoff_time"], utc=True)
-        mask &= ko < pd.Timestamp(target_kickoff)
-    return history.loc[mask]
+    avail = _provable_utc(history["available_at_utc"])
+    mask = avail < _utc_ts(cutoff)
+    if target_kickoff is not None:
+        if "kickoff_time" not in history.columns:
+            if len(history):
+                raise LeakageError(
+                    "target_kickoff filtering requested but history lacks "
+                    "kickoff_time; cannot prove match-history safety")
+            return history  # empty frame is trivially safe
+        ko = _provable_utc(history["kickoff_time"])
+        mask &= ko < _utc_ts(target_kickoff)
+    return history.loc[mask.fillna(False)]
 
 
 def assert_point_in_time(history: pd.DataFrame, cutoff: datetime) -> None:
     """Hard guard used at feature-build boundaries."""
-    avail = pd.to_datetime(history["available_at_utc"], utc=True)
-    bad = (avail >= pd.Timestamp(cutoff)).sum()
+    if "available_at_utc" not in history.columns:
+        raise LeakageError("history frame lacks available_at_utc; cannot prove PIT safety")
+    avail = _provable_utc(history["available_at_utc"])
+    unprovable = int(avail.isna().sum())
+    if unprovable:
+        raise LeakageError(
+            f"{unprovable} source rows have naive/null available_at_utc "
+            "(unprovable availability)")
+    bad = int((avail >= _utc_ts(cutoff)).sum())
     if bad:
         raise LeakageError(f"{bad} source rows have available_at >= decision_cutoff")
 
@@ -115,6 +155,7 @@ def build_player_features(
     squad = filter_point_in_time(squad_history, cutoff, target_kickoff)
     squad = squad.sort_values("kickoff_time") if "kickoff_time" in squad.columns else squad
     team = filter_point_in_time(team_history, cutoff, target_kickoff)
+    team = team.sort_values("kickoff_time") if "kickoff_time" in team.columns else team
 
     feats: dict[str, float | None] = {
         "player_code": target.player_code,

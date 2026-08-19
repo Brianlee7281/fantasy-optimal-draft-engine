@@ -1,6 +1,6 @@
 # FPL Draft Quant Engine
 
-Stateful quantitative decision engine for a six-manager FPL Draft league
+Stateful decision engine for a six-manager FPL Draft league
 (2026/27). See `docs/BLUEPRINT.md` for the full specification and
 `AGENTS.md` for engineering rules.
 

@@ -38,11 +38,32 @@ except FileNotFoundError as exc:
 
 settings = load_settings()
 
-if "svc" not in st.session_state:
-    st.session_state.svc = DraftService(
+# durable event journal (shared with the CLI): a browser refresh or session
+# expiry must never lose the live draft record
+JOURNAL = REPO / "data" / "silver" / "league_journal.jsonl"
+JOURNAL.parent.mkdir(parents=True, exist_ok=True)
+
+
+def _fresh_service() -> DraftService:
+    return DraftService(
         ctx.pool, ctx.cube, ctx.demand_rank,
+        journal_path=JOURNAL,
         projection_run_id=ctx.projection_run_id,
         projection_mode=ctx.projection_mode)
+
+
+if "svc" not in st.session_state:
+    svc0 = _fresh_service()
+    if JOURNAL.exists() and JOURNAL.read_text().strip():
+        try:
+            svc0.load_journal(JOURNAL)
+            st.info(f"Recovered live draft state from {JOURNAL.name} "
+                    f"(v{svc0.state.league_state.state_version}).")
+        except StateError as exc:
+            st.warning(f"Existing journal is incompatible with the current "
+                       f"player pool and was NOT loaded: {exc}. "
+                       "Re-initialize to start fresh.")
+    st.session_state.svc = svc0
 svc: DraftService = st.session_state.svc
 
 
@@ -59,10 +80,9 @@ with st.sidebar:
              for i in range(1, 7)]
     our_seat = st.number_input("Our seat", 1, 6, 1)
     if st.button("Initialize league", type="primary"):
-        st.session_state.svc = DraftService(
-            ctx.pool, ctx.cube, ctx.demand_rank,
-            projection_run_id=ctx.projection_run_id,
-            projection_mode=ctx.projection_mode)
+        if JOURNAL.exists():
+            JOURNAL.unlink()  # explicit re-init replaces the journal
+        st.session_state.svc = _fresh_service()
         svc = st.session_state.svc
         specs = [{"manager_id": f"m{i+1}", "display_name": n, "draft_seat": i + 1}
                  for i, n in enumerate(names)]

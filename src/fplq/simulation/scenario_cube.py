@@ -44,7 +44,16 @@ def build_scenario_cube(
     p_index = {c: i for i, c in enumerate(players)}
     G, S, P = len(gameweeks), n_sims, len(players)
 
-    seed = rng_seed if rng_seed is not None else stable_seed(projection_run_id, n_sims, G, P)
+    # content digest: the run identity must change whenever the INPUTS change
+    # (BLUEPRINT 30/32); id collisions across different data are forbidden
+    content = projections.sort_values(["gameweek", "player_code"])[
+        ["player_code", "gameweek", "proj_mean", "p_play",
+         "expected_minutes", "resid_sigma"]
+    ].to_numpy(dtype=np.float64)
+    digest = hashlib.sha256(content.tobytes()).hexdigest()[:10]
+
+    seed = rng_seed if rng_seed is not None else stable_seed(
+        projection_run_id, digest, n_sims, G, P)
     rng = np.random.default_rng(seed)
 
     points = np.zeros((G, S, P), dtype=np.float32)
@@ -59,20 +68,34 @@ def build_scenario_cube(
         p_play = np.clip(sub["p_play"].to_numpy(dtype=np.float64), 0.0, 1.0)
         exp_min = sub["expected_minutes"].to_numpy(dtype=np.float64)
 
-        played = rng.random((S, len(idx))) < p_play[None, :]
+        # expected_minutes > 90*p_play is infeasible under Bernoulli(p_play)
+        # appearance with <=90 minutes; expected minutes is the more reliable
+        # statistic, so lift the effective appearance probability to keep both
+        # unconditional means exact.
+        p_eff = np.clip(np.maximum(p_play, exp_min / 90.0), 0.0, 1.0)
+
+        played = rng.random((S, len(idx))) < p_eff[None, :]
         # conditional mean given appearance keeps the unconditional mean correct
-        cond_mean = np.divide(mean, np.maximum(p_play, 1e-9),
-                              out=np.zeros_like(mean), where=p_play > 1e-9)
+        cond_mean = np.divide(mean, np.maximum(p_eff, 1e-9),
+                              out=np.zeros_like(mean), where=p_eff > 1e-9)
         draw = cond_mean[None, :] + sigma[None, :] * rng.standard_normal((S, len(idx)))
         draw = np.round(np.clip(draw, -4.0, None))
         points[gi][:, idx] = np.where(played, draw, 0.0).astype(np.float32)
-        cond_min = np.divide(exp_min, np.maximum(p_play, 1e-9),
-                             out=np.zeros_like(exp_min), where=p_play > 1e-9)
+        cond_min = np.divide(exp_min, np.maximum(p_eff, 1e-9),
+                             out=np.zeros_like(exp_min), where=p_eff > 1e-9)
         minutes[gi][:, idx] = np.where(played, np.clip(cond_min, 0, 90), 0.0)
         appeared[gi][:, idx] = played
 
-    run_id = f"cube-{projection_run_id}-s{seed}"
-    d = Path(out_dir) if out_dir else ARTIFACTS_DIR / "simulations" / run_id
+    run_id = f"cube-{projection_run_id}-{digest}-n{n_sims}-s{seed}"
+    base = Path(out_dir) if out_dir else ARTIFACTS_DIR / "simulations"
+    d = base / run_id
+    manifest_path = d / "manifest.json"
+    if manifest_path.exists():
+        # content-addressed: an existing manifest is the SAME cube — reuse it
+        # instead of overwriting a published artifact (append-only store)
+        man = json.loads(manifest_path.read_text())
+        man["gameweeks"] = tuple(man["gameweeks"])
+        return ScenarioCubeRef(**man)
     d.mkdir(parents=True, exist_ok=True)
     np.save(d / "points.npy", points)
     np.save(d / "minutes.npy", minutes)

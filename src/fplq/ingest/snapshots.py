@@ -73,6 +73,12 @@ class SnapshotStore:
         ingest_run_id: str | None = None,
         parse_status: str = "ok",
     ) -> SnapshotMeta:
+        for name, dt in (("available_at_utc", available_at_utc),
+                         ("effective_at_utc", effective_at_utc)):
+            if dt is not None and dt.tzinfo is None:
+                raise ValueError(
+                    f"{name} must be timezone-aware; a naive stamp would be "
+                    "misread as UTC downstream and can leak future data")
         now = datetime.now(timezone.utc)
         snapshot_id = f"{now.strftime('%Y%m%dT%H%M%S')}-{uuid.uuid4().hex[:8]}"
         day_dir = self.root / source / season.replace("/", "-") / now.strftime("%Y-%m-%d")
