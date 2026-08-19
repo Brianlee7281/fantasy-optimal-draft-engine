@@ -1,0 +1,42 @@
+season: "2026/27"
+league_size: 6                 # [RULE]
+roster:                        # [RULE] complete roster composition
+  GK: 2
+  DEF: 5
+  MID: 5
+  FWD: 3
+formation:                     # [RULE] legal starting XI bounds
+  GK: [1, 1]
+  DEF: [3, 5]
+  MID: [2, 5]
+  FWD: [1, 3]
+  starters: 11
+
+valuation:
+  horizon_gws: 8               # [DEFAULT]
+  gamma: 0.97                  # [DEFAULT]
+
+draft:
+  candidate_pool_size: 20      # [DEFAULT]
+  exact_reval_top_k: 5         # [DEFAULT]
+  rollouts_per_candidate: 200  # [DEFAULT] live-latency budget; offline can raise
+  opponent_temperature: 6.0    # [DEFAULT] Gumbel noise scale on rank utility
+  position_need_bonus: 40.0    # [DEFAULT]
+  roster_need_bonus: 15.0      # [DEFAULT]
+
+scenario:
+  n_sims: 500                  # [DEFAULT] V0 residual cube sims per GW
+  rng_seed: 20262027
+
+sources:
+  fpl_bootstrap: "https://fantasy.premierleague.com/api/bootstrap-static/"
+  fpl_fixtures: "https://fantasy.premierleague.com/api/fixtures/"
+  draft_bootstrap: "https://draft.premierleague.com/api/bootstrap-static"
+  draft_league_details: "https://draft.premierleague.com/api/league/{league_id}/details"
+  draft_choices: "https://draft.premierleague.com/api/draft/{league_id}/choices"
+
+http:
+  connect_timeout: 5
+  read_timeout: 20
+  retries: 3
+  backoff_base: 0.5

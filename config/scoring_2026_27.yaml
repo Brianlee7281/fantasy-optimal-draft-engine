@@ -1,0 +1,40 @@
+# FPL 2026/27 scoring rules. [RULE] values from the official game.
+# Every number here is a game constant, not a tunable parameter.
+season: "2026/27"
+appearance:
+  played_1_to_59: 1
+  played_60_plus: 2
+goals:
+  GK: 10
+  DEF: 6
+  MID: 5
+  FWD: 4
+assists: 3
+clean_sheet:
+  GK: 4
+  DEF: 4
+  MID: 1
+  FWD: 0
+  min_minutes: 60
+goals_conceded:            # per 2 conceded while on pitch
+  GK: -1
+  DEF: -1
+  MID: 0
+  FWD: 0
+  per_goals: 2
+saves:
+  points_per_block: 1
+  saves_per_block: 3
+penalty_save: 5
+penalty_miss: -2
+defensive_contribution:
+  points: 2
+  threshold:
+    DEF: 10        # CBIT >= 10
+    MID: 12        # CBIRT >= 12
+    FWD: 12
+  max_per_match: 2
+yellow_card: -1
+red_card: -3
+own_goal: -2
+bonus_values: [3, 2, 1]
