@@ -46,11 +46,14 @@ class PlayerRef:
     draft_element_id: int | None = None
 
 
+DraftStatus = Literal["WAITING_FOR_ORDER", "READY", "IN_PROGRESS", "COMPLETE"]
+
+
 @dataclass(frozen=True)
 class ManagerState:
     manager_id: str
     display_name: str
-    draft_seat: int
+    draft_seat: int | None  # None until the random draft order is revealed
     roster_player_codes: tuple[int, ...] = ()
     waiver_priority: int | None = None
     wins: int = 0
@@ -95,10 +98,11 @@ class DraftState:
     draft_completed: bool
     current_pick: int            # 1-based overall pick about to be made
     current_round: int
-    current_manager_id: str
+    current_manager_id: str      # "" while WAITING_FOR_ORDER
     our_manager_id: str
-    our_seat: int
+    our_seat: int | None         # None until the draft order is set
     available_player_codes: frozenset[int]
+    status: DraftStatus = "READY"
 
 
 @dataclass(frozen=True)

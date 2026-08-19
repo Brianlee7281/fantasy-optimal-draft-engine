@@ -135,6 +135,43 @@ def _best_greedy_pick(available: set[int], roster: list[int],
     return best_c
 
 
+def fast_candidate_rankings(
+    ds: DraftState,
+    pool: Mapping[int, PlayerRef],
+    cube: ScenarioCube,
+    demand_rank: Mapping[int, float],
+    settings: dict,
+    top_n: int = 15,
+) -> list[dict]:
+    """Instant state-aware candidate preview (no rollouts).
+
+    This is a PREVIEW shown while the full lookahead recommendation computes.
+    It is still dynamic — fast marginal roster delta against the live roster
+    and pool — but it carries no survival probabilities and must never be
+    presented as the final recommendation.
+    """
+    val_cfg = settings["valuation"]
+    fast = FastValuer.from_cube(cube, pool, val_cfg["horizon_gws"], val_cfg["gamma"])
+    our_roster = list(ds.league_state.manager(ds.our_manager_id).roster_player_codes)
+    base = fast.value(our_roster)
+    legal = legal_candidates(ds, ds.our_manager_id, pool)
+    rows = []
+    for c in legal:
+        rows.append({
+            "player_code": c,
+            "fast_roster_delta": fast.value(our_roster + [c]) - base,
+            "mean_per_gw": fast.mean_per_gw.get(c, 0.0),
+            "position": pool[c].position,
+            "official_draft_rank": demand_rank.get(c),
+        })
+    rows.sort(key=lambda r: -r["fast_roster_delta"])
+    rows = rows[:top_n]
+    for r in rows:
+        r["position_scarcity"] = position_scarcity(
+            list(ds.available_player_codes), pool, fast, r["position"])
+    return rows
+
+
 def recommend_draft_pick(
     ds: DraftState,
     pool: Mapping[int, PlayerRef],

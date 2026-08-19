@@ -258,9 +258,17 @@ class TestStreamlitApp:
         return at
 
     def _init(self, at, seat=2):
+        """New flow: initialize (order unknown) -> PRE-DRAFT screen -> set the
+        order so that WE end up at `seat` -> START DRAFT."""
         at.run()
-        at.sidebar.number_input[0].set_value(seat)
+        # sidebar selectboxes: [0]=league mode, [1]="We are"
+        at.sidebar.selectbox[1].set_value(f"Manager {seat}")
         at.sidebar.button[0].click()  # Initialize league
+        at.run()
+        # PRE-DRAFT screen: default order is Manager 1..6 => Manager k at seat k
+        start = [b for b in at.button if "START" in (b.label or "").upper()]
+        assert start, "PRE-DRAFT screen must offer START DRAFT"
+        start[0].click()
         at.run()
         return at
 

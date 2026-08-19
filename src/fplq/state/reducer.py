@@ -45,10 +45,23 @@ def reduce_events(
     n_managers = len(manager_specs)
 
     rosters: dict[str, list[int]] = {m["manager_id"]: [] for m in manager_specs}
-    seat_of: dict[str, int] = {m["manager_id"]: int(m["draft_seat"]) for m in manager_specs}
-    manager_by_seat = {v: k for k, v in seat_of.items()}
-    if len(manager_by_seat) != n_managers:
-        raise StateError("draft seats must be unique")
+
+    # seats may be unknown at init (random draft order revealed later via a
+    # DRAFT_ORDER_SET event); seat_of is None until every seat is known
+    seat_of: dict[str, int] | None
+    if all(m.get("draft_seat") is not None for m in manager_specs):
+        seat_of = {m["manager_id"]: int(m["draft_seat"]) for m in manager_specs}
+    else:
+        seat_of = None
+
+    def _manager_by_seat(s: dict[str, int]) -> dict[int, str]:
+        by_seat = {v: k for k, v in s.items()}
+        if len(by_seat) != n_managers or set(by_seat) != set(range(1, n_managers + 1)):
+            raise StateError("draft seats must be exactly 1..N and unique")
+        return by_seat
+
+    manager_by_seat: dict[int, str] | None = (
+        _manager_by_seat(seat_of) if seat_of is not None else None)
 
     ownership: dict[int, str] = {}
     picks: list[tuple[int, str, int]] = []  # revertible picks since last correction
@@ -66,9 +79,29 @@ def reduce_events(
             continue  # idempotent identical duplicate
         seen[ev.event_id] = fingerprint
 
-        if ev.event_type == "DRAFT_PICKED":
+        if ev.event_type == "DRAFT_ORDER_SET":
+            if pick_cursor > 0:
+                raise StateError("cannot change draft order after picks were made")
+            ordered = [str(m) for m in ev.payload["ordered_manager_ids"]]
+            if sorted(ordered) != sorted(rosters):
+                raise StateError(
+                    "ordered_manager_ids must be a permutation of the league's "
+                    "managers")
+            seat_of = {mid: i + 1 for i, mid in enumerate(ordered)}
+            manager_by_seat = _manager_by_seat(seat_of)
+            if ev.payload.get("our_manager_id"):
+                our_manager_id = str(ev.payload["our_manager_id"])
+                if our_manager_id not in rosters:
+                    raise StateError(f"unknown our_manager_id {our_manager_id}")
+            version += 1
+
+        elif ev.event_type == "DRAFT_PICKED":
             code = int(ev.payload["player_code"])
             mid = str(ev.payload["manager_id"])
+            if seat_of is None:
+                raise StateError(
+                    "draft order not set; a DRAFT_ORDER_SET event is required "
+                    "before any pick")
             if mid not in rosters:
                 raise StateError(f"unknown manager {mid}")
             if code not in player_pool:
@@ -154,10 +187,16 @@ def reduce_events(
     current_pick = pick_cursor + 1
     total_picks = n_managers * N_ROUNDS
     completed = pick_cursor >= total_picks
-    if completed:
+    if seat_of is None:
+        status = "WAITING_FOR_ORDER"
+        current_manager_id = ""
+        current_round = 1
+    elif completed:
+        status = "COMPLETE"
         current_manager_id = manager_by_seat[seat_for_pick(total_picks, n_managers)]
         current_round = N_ROUNDS
     else:
+        status = "IN_PROGRESS" if pick_cursor > 0 else "READY"
         current_manager_id = manager_by_seat[seat_for_pick(current_pick, n_managers)]
         current_round = round_for_pick(current_pick, n_managers)
 
@@ -165,7 +204,7 @@ def reduce_events(
         ManagerState(
             manager_id=m["manager_id"],
             display_name=m.get("display_name", m["manager_id"]),
-            draft_seat=int(m["draft_seat"]),
+            draft_seat=seat_of[m["manager_id"]] if seat_of is not None else None,
             roster_player_codes=tuple(rosters[m["manager_id"]]),
         )
         for m in manager_specs
@@ -189,6 +228,7 @@ def reduce_events(
         current_round=current_round,
         current_manager_id=current_manager_id,
         our_manager_id=our_manager_id,
-        our_seat=seat_of[our_manager_id],
+        our_seat=seat_of.get(our_manager_id) if seat_of is not None else None,
         available_player_codes=league.free_agents,
+        status=status,  # type: ignore[arg-type]
     )

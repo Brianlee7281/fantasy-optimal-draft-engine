@@ -76,6 +76,38 @@ class DraftService:
         )
         return self._append(ev)
 
+    def set_draft_order(self, ordered_manager_ids: list[str],
+                        our_manager_id: str | None = None) -> DraftState:
+        """Assign the (randomly revealed) draft order. Seat i = position i in
+        the list. Infers our seat and all snake pick numbers. No restart or
+        league recreation needed — this is just another event."""
+        ev = LeagueEvent(
+            event_id=f"order-{uuid.uuid4().hex[:8]}",
+            event_type="DRAFT_ORDER_SET",
+            created_at_utc=datetime.now(timezone.utc),
+            payload={"ordered_manager_ids": list(ordered_manager_ids),
+                     **({"our_manager_id": our_manager_id}
+                        if our_manager_id else {})},
+        )
+        return self._append(ev)
+
+    def record_current_pick(self, player_code: int,
+                            source: str = "manual") -> DraftState:
+        """Record a pick for whoever the snake order puts on the clock —
+        the user only chooses the PLAYER."""
+        ds = self.state
+        if ds.status == "WAITING_FOR_ORDER":
+            raise StateError("draft order not set; set it before recording picks")
+        if ds.draft_completed:
+            raise StateError("draft already complete")
+        return self.record_pick(ds.current_manager_id, player_code, source)
+
+    def fast_rankings(self, top_n: int = 15) -> list[dict]:
+        """Instant candidate preview for our turn (no rollouts)."""
+        from fplq.optimize.draft_optimizer import fast_candidate_rankings
+        return fast_candidate_rankings(self.state, self.pool, self.cube,
+                                       self.demand_rank, self.settings, top_n)
+
     def record_pick(self, manager_id: str, player_code: int,
                     source: str = "manual") -> DraftState:
         ev = LeagueEvent(

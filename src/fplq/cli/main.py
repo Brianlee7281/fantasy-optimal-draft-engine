@@ -19,6 +19,8 @@ app.add_typer(features_app, name="features")
 app.add_typer(models_app, name="models")
 app.add_typer(league_app, name="league")
 app.add_typer(recommend_app, name="recommend")
+draft_app = typer.Typer(no_args_is_help=True)
+app.add_typer(draft_app, name="draft")
 
 JOURNAL = DATA_DIR / "silver" / "league_journal.jsonl"
 
@@ -96,21 +98,74 @@ def project_cmd():
 @league_app.command("init")
 def league_init_cmd(
     league_id: str = typer.Option("league-1"),
-    managers: str = typer.Option(..., help="comma-separated six names, seat order"),
-    our_seat: int = typer.Option(..., min=1, max=6),
+    managers: str = typer.Option(..., help="comma-separated six names"),
+    our_manager: str = typer.Option(None, help="which of the six names is us "
+                                               "(required when seat unknown)"),
+    our_seat: int = typer.Option(None, min=1, max=6,
+                                 help="omit if the random order is not yet known"),
     mode: str = typer.Option("CLASSIC"),
 ):
     names = [n.strip() for n in managers.split(",")]
     if len(names) != 6:
         typer.echo("ERROR: exactly six manager names required", err=True)
         raise typer.Exit(1)
+    if our_manager is None:
+        if our_seat is None:
+            typer.echo("ERROR: provide --our-manager (seat unknown) or "
+                       "--our-seat", err=True)
+            raise typer.Exit(1)
+        our_manager = names[our_seat - 1]
+    if our_manager not in names:
+        typer.echo(f"ERROR: our-manager {our_manager!r} not among the six names",
+                   err=True)
+        raise typer.Exit(1)
     if JOURNAL.exists():
         JOURNAL.unlink()
     svc, _ = _service()
-    specs = [{"manager_id": f"m{i+1}", "display_name": n, "draft_seat": i + 1}
+    our_idx = names.index(our_manager)
+    seats_known = our_seat is not None
+    specs = [{"manager_id": f"m{i+1}", "display_name": n,
+              "draft_seat": (i + 1) if seats_known else None}
              for i, n in enumerate(names)]
-    ds = svc.init_league(league_id, specs, our_manager_id=f"m{our_seat}", mode=mode)
-    typer.echo(f"league initialized; on the clock: {ds.current_manager_id} (pick 1)")
+    our_id = f"m{our_seat}" if seats_known else f"m{our_idx + 1}"
+    if seats_known and names[our_seat - 1] != our_manager:
+        # names given in seat order when seats are known
+        typer.echo("ERROR: with --our-seat, list names in seat order and make "
+                   "sure our-manager sits at that seat", err=True)
+        raise typer.Exit(1)
+    ds = svc.init_league(league_id, specs, our_manager_id=our_id, mode=mode)
+    if ds.status == "WAITING_FOR_ORDER":
+        typer.echo("league initialized; draft order UNKNOWN — run "
+                   "`fplq league set-order` when the random order is revealed")
+    else:
+        typer.echo(f"league initialized; on the clock: {ds.current_manager_id} (pick 1)")
+
+
+@league_app.command("set-order")
+def league_set_order_cmd(
+    order: str = typer.Option(..., help="comma-separated six manager NAMES in "
+                                        "revealed seat order (seat 1 first)"),
+):
+    """Set the randomly revealed draft order. No restart needed."""
+    from fplq.state.reducer import StateError
+    svc, ctx = _service()
+    try:
+        ds = svc.state
+    except StateError as exc:
+        _fail(exc)
+    names = [n.strip() for n in order.split(",")]
+    by_name = {m.display_name: m.manager_id for m in ds.league_state.managers}
+    unknown = [n for n in names if n not in by_name]
+    if unknown or len(names) != len(by_name):
+        typer.echo(f"ERROR: order must list all six manager names exactly once "
+                   f"(unknown: {unknown})", err=True)
+        raise typer.Exit(1)
+    try:
+        ds = svc.set_draft_order([by_name[n] for n in names])
+    except StateError as exc:
+        _fail(exc)
+    typer.echo(f"draft order set; our seat = {ds.our_seat}; "
+               f"on the clock: {ds.current_manager_id} (pick {ds.current_pick})")
 
 
 @league_app.command("draft-pick")
@@ -131,9 +186,11 @@ def league_pick_cmd(player: str = typer.Argument(..., help="player_code or web_n
                        "use player_code", err=True)
             raise typer.Exit(1)
         code = matches[0]
+    # manager on the clock is inferred from pick number + draft order;
+    # the user only chooses the player
     mid = ds.current_manager_id
     try:
-        ds = svc.record_pick(mid, code)
+        ds = svc.record_current_pick(code)
     except StateError as exc:
         _fail(exc)
     p = ctx.pool[code]
@@ -223,6 +280,33 @@ def recommend_fa_cmd():
         typer.echo(f"OUT {ctx.pool[s['out']].web_name:<18} -> "
                    f"IN {ctx.pool[s['in']].web_name:<18} "
                    f"delta {s['delta']:+.2f} ({s['position']})")
+
+
+@draft_app.command("precompute")
+def draft_precompute_cmd(
+    all_seats: bool = typer.Option(False, "--all-seats",
+                                   help="precompute first-pick evaluations "
+                                        "for every possible seat 1-6"),
+):
+    """Pre-draft: cache initial candidate evaluations before the random
+    order is revealed."""
+    if not all_seats:
+        typer.echo("ERROR: pass --all-seats (per-seat selection not yet "
+                   "supported)", err=True)
+        raise typer.Exit(1)
+    import fplq.pipelines.current as pipeline
+    from fplq.services.precompute import precompute_all_seats
+
+    ctx = pipeline.build_production_context()
+    typer.echo(f"precomputing 6 seats against cube {ctx.cube.ref.scenario_run_id} "
+               f"(mode {ctx.projection_mode})…")
+    payload = precompute_all_seats(ctx.pool, ctx.cube, ctx.demand_rank)
+    for seat in range(1, 7):
+        e = payload["seats"][f"seat_{seat}"]
+        p = ctx.pool[e["selected_player_code"]]
+        typer.echo(f"  seat {seat} (first pick #{e['our_first_pick']}): "
+                   f"{p.web_name} ({p.position} {p.team})")
+    typer.echo("cached; the live app serves these instantly at your first pick")
 
 
 @recommend_app.command("waiver")
