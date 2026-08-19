@@ -8,7 +8,7 @@ import typer
 
 from fplq.config import DATA_DIR, load_settings
 
-app = typer.Typer(help="FPL Draft quant engine", no_args_is_help=True)
+app = typer.Typer(help="FPL Draft engine", no_args_is_help=True)
 ingest_app = typer.Typer(no_args_is_help=True)
 features_app = typer.Typer(no_args_is_help=True)
 models_app = typer.Typer(no_args_is_help=True)

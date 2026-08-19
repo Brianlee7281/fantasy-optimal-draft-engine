@@ -28,7 +28,7 @@ from fplq.services.precompute import load_precomputed
 from fplq.state.draft import next_picks_for, remaining_position_slots
 from fplq.state.reducer import StateError
 
-st.set_page_config(page_title="FPL Draft Quant Engine", layout="wide")
+st.set_page_config(page_title="FPL Draft Engine", layout="wide")
 
 
 @st.cache_resource
